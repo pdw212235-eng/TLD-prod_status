@@ -1,5 +1,5 @@
 // ============================================================
-// TLD Product Status — Google Apps Script Backend v1.4
+// TLD Product Status — Google Apps Script Backend v1.5
 // ============================================================
 // 설정: 아래 CONFIG 값을 환경에 맞게 수정하세요.
 // ADMIN_PASSWORD 는 PropertiesService 로 관리 (스크립트 속성에서 설정).
@@ -482,8 +482,7 @@ function handleUpdate(body) {
   requireProductColumn(data, colIndex);
   applyPanelTotal(data);
 
-  const row = buildRow(data, colIndex, sheet.getLastColumn());
-  sheet.getRange(rowIdx, 1, 1, row.length).setValues([row]);
+  writeRow_(sheet, rowIdx, id, data, colIndex);
   writeAuditLog('UPDATE', id, data.updatedBy, '');
   return { ok: true, updatedAt: data.updatedAt };
 }
@@ -534,8 +533,7 @@ function handleRetire(body) {
   existing.updatedAt = new Date().toISOString();
   existing.updatedBy = body.updatedBy || 'admin';
 
-  const row = buildRow(existing, colIndex, sheet.getLastColumn());
-  sheet.getRange(rowIdx, 1, 1, row.length).setValues([row]);
+  writeRow_(sheet, rowIdx, id, existing, colIndex);
   writeAuditLog('RETIRE', id, existing.updatedBy, '반출일: ' + existing.outboundDate);
   return { ok: true };
 }
@@ -575,8 +573,7 @@ function handleUpload(body) {
   existing[`photo${slot}`] = url;
   existing.updatedAt = new Date().toISOString();
   existing.updatedBy = body.updatedBy || 'admin';
-  const row = buildRow(existing, colIndex, sheet.getLastColumn());
-  sheet.getRange(rowIdx, 1, 1, row.length).setValues([row]);
+  writeRow_(sheet, rowIdx, id, existing, colIndex);
 
   writeAuditLog('UPLOAD', id, existing.updatedBy, `사진${slot}: ${file.getId()}`);
   // 업로드도 수정시각을 바꾸므로, 화면이 다음 저장 때 쓸 새 값을 함께 돌려준다
@@ -682,6 +679,33 @@ function findRowById(sheet, colIndex, id) {
   if (idx < 0) throw { message: `ID '${id}' 를 찾을 수 없습니다.`, code: 404 };
   const existing = rowToObj(data[idx], colIndex, true);
   return { rowIdx: idx + 2, existing };
+}
+
+// 기존 행을 고쳐 쓴다. 앱이 관리하는 열(COLUMNS)만 새 값으로 바꾸고,
+// 시트에 손으로 추가한 열은 지금 들어 있는 값(수식이면 수식)을 그대로 둔다.
+function writeRow_(sheet, rowIdx, id, data, colIndex) {
+  const colCount = sheet.getLastColumn();
+  const range = sheet.getRange(rowIdx, 1, 1, colCount);
+  const current = range.getValues()[0];
+  const formulas = range.getFormulas()[0];
+
+  // 행을 찾은 뒤 다른 사람이 행을 지워 한 칸 밀렸다면 엉뚱한 항목을 덮지 않는다
+  const idColIdx = colIndex['ID'];
+  if (idColIdx !== undefined && String(current[idColIdx]).trim() !== String(id).trim()) {
+    throw { message: '그사이 목록이 바뀌었습니다. 새로고침한 뒤 다시 시도해 주세요.', code: 409 };
+  }
+
+  const managed = {};
+  COLUMNS.forEach(c => {
+    const i = colIndex[c.header];
+    if (i !== undefined) managed[i] = true;
+  });
+
+  const row = buildRow(data, colIndex, colCount);
+  for (let i = 0; i < colCount; i++) {
+    if (!managed[i]) row[i] = formulas[i] ? formulas[i] : current[i];
+  }
+  range.setValues([row]);
 }
 
 function buildRow(data, colIndex, colCount) {
