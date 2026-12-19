@@ -903,7 +903,7 @@ tbody tr.is-out .mgr{opacity:.5}
    ============================================================ */
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbxRCp_tY3KQhZ81kRppoihI0OXBpZ2xQmu3U9LbFYzhlT26jopktNbUveuHDPWE_kiKtA/exec';
 const GOOGLE_CLIENT_ID = '273196196166-r92mjb63o4dm3tns42j6k94738aedir8.apps.googleusercontent.com';
-const REV = 'v3.6 · 2026-10-30';
+const REV = 'v3.7 · 2026-12-19';
 
 const STATUSES = ['현장설치', '렌트', '창고', '반출'];
 
@@ -1090,11 +1090,18 @@ async function api(params){
 }
 
 async function apiPost(body){
-  const json = await request(GAS_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain' },
-    body: JSON.stringify(body),
-  }, 90000, true);
+  // 다른 사람이 저장 중이라 잠금을 얻지 못한 실패(retry)는 서버가 아무것도 쓰지 않은 상태다.
+  // 잠깐 기다렸다가 두 번까지 자동으로 다시 보낸다.
+  let json;
+  for (let attempt = 0; ; attempt++) {
+    json = await request(GAS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify(body),
+    }, 90000, true);
+    if (!(json.error && json.retry) || attempt >= 2) break;
+    await new Promise(r => setTimeout(r, 2500));
+  }
   if (json.error) {
     const err = new Error(json.error);
     // 로그인 시도 자체의 실패(미등록 계정 등)는 만료가 아니다.

@@ -1,5 +1,5 @@
 // ============================================================
-// TLD Product Status — Google Apps Script Backend v1.3
+// TLD Product Status — Google Apps Script Backend v1.4
 // ============================================================
 // 설정: 아래 CONFIG 값을 환경에 맞게 수정하세요.
 // ADMIN_PASSWORD 는 PropertiesService 로 관리 (스크립트 속성에서 설정).
@@ -77,7 +77,10 @@ function doPost(e) {
     }
   } catch (err) {
     logError(err);
-    return jsonResponse({ error: err.message }, err.code || 500);
+    const out = { error: err.message };
+    // 잠금을 얻지 못해 아무것도 쓰지 않은 실패는 화면이 자동으로 다시 보낸다
+    if (err.retry) out.retry = true;
+    return jsonResponse(out, err.code || 500);
   }
 }
 
@@ -420,9 +423,7 @@ function handleCreate(body) {
   applyPanelTotal(data);
 
   // 두 사람이 같은 순간 등록해도 관리번호가 겹치지 않도록 채번~기록을 잠근다
-  const lock = LockService.getScriptLock();
-  lock.waitLock(15000);
-  try {
+  const result = withLock_(() => {
     const sheet = getSheet();
     ensureHeaders(sheet);
     const colIndex = buildColIndex(sheet);
@@ -437,8 +438,22 @@ function handleCreate(body) {
     sheet.appendRow(row);
     SpreadsheetApp.flush();
     rememberIdNumber(newId);
-    writeAuditLog('CREATE', newId, data.updatedBy, siteLabel(data));
     return { id: newId, updatedAt: data.updatedAt };
+  });
+  // 기록 남기기는 잠금 밖에서 한다 (잠금을 쥐고 있는 시간을 줄인다)
+  writeAuditLog('CREATE', result.id, data.updatedBy, siteLabel(data));
+  return result;
+}
+
+// 스크립트 잠금을 얻어 fn 을 실행한다. 30초 안에 얻지 못하면 아무것도 쓰지 않은 상태이므로
+// 화면이 안전하게 다시 보낼 수 있도록 retry 표시를 붙여 던진다.
+function withLock_(fn) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) {
+    throw { message: '다른 사람이 저장하는 중입니다. 잠시 뒤 다시 시도해 주세요.', code: 503, retry: true };
+  }
+  try {
+    return fn();
   } finally {
     lock.releaseLock();
   }
@@ -480,9 +495,7 @@ function handleDelete(body) {
   const id = String(body.id || '').trim();
   if (!id) throw { message: 'id가 필요합니다.', code: 400 };
 
-  const lock = LockService.getScriptLock();
-  lock.waitLock(15000);
-  try {
+  const snap = withLock_(() => {
     const sheet = getSheet();
     const colIndex = buildColIndex(sheet);
     const { rowIdx, existing } = findRowById(sheet, colIndex, id);
@@ -492,20 +505,20 @@ function handleDelete(body) {
       throw { message: '그사이 다른 사람이 이 항목을 수정했습니다. 새로고침한 뒤 다시 확인해 주세요.', code: 409 };
     }
 
-    const snap = {};
+    const kept = {};
     COLUMNS.forEach(c => {
       const v = existing[c.key];
-      if (!c.secret && v !== '' && v !== null && v !== undefined) snap[c.header] = v;
+      if (!c.secret && v !== '' && v !== null && v !== undefined) kept[c.header] = v;
     });
 
     rememberIdNumber(id);
     sheet.deleteRow(rowIdx);
     SpreadsheetApp.flush();
-    writeAuditLog('DELETE', id, body.updatedBy || 'admin', JSON.stringify(snap));
-    return { ok: true };
-  } finally {
-    lock.releaseLock();
-  }
+    return kept;
+  });
+  // 기록 남기기는 잠금 밖에서 한다 (잠금을 쥐고 있는 시간을 줄인다)
+  writeAuditLog('DELETE', id, body.updatedBy || 'admin', JSON.stringify(snap));
+  return { ok: true };
 }
 
 function handleRetire(body) {
